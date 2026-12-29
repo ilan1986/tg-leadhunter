@@ -52,6 +52,13 @@ download_repo() {
 echo "Установка в $TARGET_DIR"
 download_repo "$TMP_DIR/src"
 
+for required in scripts/setup_env.sh scripts/tg_common.py requirements.txt config.example.json; do
+  if [ ! -e "$TMP_DIR/src/$required" ]; then
+    echo "В скачанном репозитории нет файла: $required" >&2
+    exit 1
+  fi
+done
+
 mkdir -p "$TARGET_DIR"
 
 # Обновляем код, папку data/ не трогаем.
