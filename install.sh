@@ -52,7 +52,7 @@ download_repo() {
 echo "Установка в $TARGET_DIR"
 download_repo "$TMP_DIR/src"
 
-for required in scripts/setup_env.sh scripts/tg_common.py requirements.txt config.example.json; do
+for required in scripts/setup_env.sh scripts/tg_common.py scripts/tg_dedup.py scripts/tg_monitor.py routine_tools/real_join.py routine_tools/subscribe_channels.py routine_tools/peek_ctx.py requirements.txt config.example.json; do
   if [ ! -e "$TMP_DIR/src/$required" ]; then
     echo "В скачанном репозитории нет файла: $required" >&2
     exit 1
@@ -64,14 +64,18 @@ mkdir -p "$TARGET_DIR"
 # Обновляем код, папку data/ не трогаем.
 rm -rf "$TARGET_DIR/scripts"
 cp -a "$TMP_DIR/src/scripts" "$TARGET_DIR/scripts"
+rm -rf "$TARGET_DIR/routine_tools"
+cp -a "$TMP_DIR/src/routine_tools" "$TARGET_DIR/routine_tools"
 cp "$TMP_DIR/src/requirements.txt" "$TARGET_DIR/requirements.txt"
 cp "$TMP_DIR/src/config.example.json" "$TARGET_DIR/config.example.json"
 
-chmod +x "$TARGET_DIR/scripts/setup_env.sh" "$TARGET_DIR/scripts/"*.py
+chmod +x "$TARGET_DIR/scripts/setup_env.sh" "$TARGET_DIR/scripts/"*.py "$TARGET_DIR/routine_tools/"*.py
 
 bash "$TARGET_DIR/scripts/setup_env.sh"
 
 echo "OK: бот установлен в $TARGET_DIR"
 echo "Дальше: скопируйте и отредактируйте конфиг, затем войдите в Telegram."
 echo "  Конфиг: $TARGET_DIR/data/config.json"
-echo "  Вход: $TARGET_DIR/venv/bin/python $TARGET_DIR/scripts/tg_auth.py --quick-desktop qr-login"
+echo "  При первом запуске скопируйте $TARGET_DIR/config.example.json в data/config.json,"
+echo "  заполните его и сохраните свои ключи в $TARGET_DIR/data/tg_creds.env."
+echo "  Вход: $TARGET_DIR/venv/bin/python $TARGET_DIR/scripts/tg_auth.py qr-login"

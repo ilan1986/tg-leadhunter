@@ -103,6 +103,164 @@ def load_credentials(quick_desktop: bool = False) -> tuple[int, str, str]:
     )
 
 
+def _build_ws_connection():
+    """Строит подкласс Telethon ObfuscatedConnection поверх WebSocket (Telegram Web /apiws)."""
+    import asyncio
+    import struct
+    import websockets
+    from telethon.crypto import AESModeCTR
+    from telethon.network.connection.connection import ObfuscatedConnection
+    from telethon.network.connection.tcpintermediate import IntermediatePacketCodec
+    from telethon.network.connection.tcpobfuscated import ObfuscatedIO
+
+    dc_domains = {
+        1: "pluto",
+        2: "venus",
+        3: "aurora",
+        4: "vesta",
+        5: "flora",
+    }
+
+    class WsReader:
+        def __init__(self, ws):
+            self._ws = ws
+            self._buf = bytearray()
+
+        async def readexactly(self, n: int) -> bytes:
+            while len(self._buf) < n:
+                try:
+                    chunk = await self._ws.recv()
+                except websockets.exceptions.ConnectionClosed as exc:
+                    raise asyncio.IncompleteReadError(bytes(self._buf), n) from exc
+                if isinstance(chunk, str):
+                    chunk = chunk.encode("latin1")
+                if not chunk:
+                    raise asyncio.IncompleteReadError(bytes(self._buf), n)
+                self._buf.extend(chunk)
+            out = bytes(self._buf[:n])
+            del self._buf[:n]
+            return out
+
+    class WsWriter:
+        def __init__(self, ws):
+            self._ws = ws
+            self._buf = bytearray()
+            self._close_task = None
+
+        def write(self, data: bytes) -> None:
+            self._buf.extend(data)
+
+        async def drain(self) -> None:
+            if not self._buf:
+                return
+            payload = bytes(self._buf)
+            self._buf.clear()
+            try:
+                await self._ws.send(payload)
+            except websockets.exceptions.ConnectionClosed as exc:
+                raise ConnectionError("WebSocket closed during send") from exc
+
+        def close(self) -> None:
+            if self._close_task is None:
+                try:
+                    self._close_task = asyncio.create_task(self._ws.close())
+                except RuntimeError:
+                    pass
+
+        async def wait_closed(self) -> None:
+            if self._close_task is not None:
+                try:
+                    await self._close_task
+                except Exception:
+                    pass
+            try:
+                await self._ws.wait_closed()
+            except Exception:
+                pass
+
+    class WsObfuscatedIO(ObfuscatedIO):
+        def __init__(self, connection):
+            self._reader = connection._reader
+            self._writer = connection._writer
+            (self.header, self._encrypt, self._decrypt) = self._init_header_dc(
+                connection.packet_codec, connection._dc_id
+            )
+
+        @staticmethod
+        def _init_header_dc(packet_codec, dc_id: int | None):
+            keywords = (b"PVrG", b"GET ", b"POST", b"\xee\xee\xee\xee")
+            while True:
+                rnd = os.urandom(64)
+                if (
+                    rnd[0] != 0xEF
+                    and rnd[:4] not in keywords
+                    and rnd[4:8] != b"\x00\x00\x00\x00"
+                ):
+                    break
+            buf = bytearray(rnd)
+            rev = buf[55:7:-1]
+            encryptor = AESModeCTR(bytes(buf[8:40]), bytes(buf[40:56]))
+            decryptor = AESModeCTR(bytes(rev[:32]), bytes(rev[32:48]))
+            buf[56:60] = packet_codec.obfuscate_tag
+            if dc_id:
+                buf[60:62] = struct.pack("<h", dc_id)
+            buf[56:64] = encryptor.encrypt(bytes(buf))[56:64]
+            return bytes(buf), encryptor, decryptor
+
+    class ConnectionWebSocket(ObfuscatedConnection):
+        obfuscated_io = WsObfuscatedIO
+        packet_codec = IntermediatePacketCodec
+
+        def _ws_url(self) -> str:
+            dc_raw = self._dc_id or 2
+            dc = abs(dc_raw)
+            name = dc_domains.get(dc, "venus")
+            path = "apiws_test" if dc_raw < 0 else "apiws"
+            return f"wss://{name}.web.telegram.org/{path}"
+
+        async def _connect(self, timeout=None, ssl=None):
+            url = self._ws_url()
+            eff_timeout = timeout or 15
+            # ping_interval=None обязателен: nginx/apiws Telegram рвёт соединение на WS ping.
+            self._ws = await asyncio.wait_for(
+                websockets.connect(
+                    url,
+                    subprotocols=["binary"],
+                    origin="https://web.telegram.org",
+                    max_size=None,
+                    open_timeout=eff_timeout,
+                    ping_interval=None,
+                    ping_timeout=None,
+                ),
+                timeout=eff_timeout,
+            )
+            self._reader = WsReader(self._ws)
+            self._writer = WsWriter(self._ws)
+            self._codec = self.packet_codec(self)
+            self._init_conn()
+            await self._writer.drain()
+
+        def __str__(self) -> str:
+            return f"{self._ws_url()}/WebSocket"
+
+    return ConnectionWebSocket
+
+
+def _proxy_kwargs() -> dict:
+    """На компьютере бота сырой TCP к Telegram режется шлюзом, а HTTPS/WSS проходит.
+    По умолчанию при наличии SAND_EGRESS_TUNNEL_PROXY_ADDR используем MTProto поверх WebSocket.
+    TG_TRANSPORT=tcp возвращает обычный TCP-режим."""
+    mode = (
+        os.environ.get("TG_TRANSPORT")
+        or ("ws" if os.environ.get("SAND_EGRESS_TUNNEL_PROXY_ADDR") else "tcp")
+    ).strip().lower()
+    if mode == "tcp":
+        return {}
+    if mode == "ws":
+        return {"connection": _build_ws_connection()}
+    return {}
+
+
 def build_client(quick_desktop: bool = False, session_prefix: Path | None = None):
     from telethon import TelegramClient
 
@@ -110,7 +268,7 @@ def build_client(quick_desktop: bool = False, session_prefix: Path | None = None
     api_id, api_hash, mode = load_credentials(quick_desktop=quick_desktop)
     prefix = str(session_prefix or SESSION_PREFIX)
     if mode == "quick_desktop":
-        client = TelegramClient(prefix, api_id, api_hash, **DESKTOP_CLIENT_PARAMS)
+        client = TelegramClient(prefix, api_id, api_hash, **DESKTOP_CLIENT_PARAMS, **_proxy_kwargs())
     else:
         client = TelegramClient(
             prefix,
@@ -121,6 +279,7 @@ def build_client(quick_desktop: bool = False, session_prefix: Path | None = None
             app_version="1.0",
             lang_code="ru",
             system_lang_code="ru-RU",
+            **_proxy_kwargs(),
         )
     return client, mode
 

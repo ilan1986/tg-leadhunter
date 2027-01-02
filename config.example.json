@@ -53,5 +53,30 @@
     "enabled": false,
     "via_bot_api": true,
     "target": ""
+  },
+  "vacancy_channels": {
+    "chats": [],
+    "keywords": [
+      "сайт",
+      "лендинг",
+      "тильд",
+      "tilda",
+      "верстк",
+      "веб-дизайн",
+      "редизайн",
+      "интернет-магазин"
+    ],
+    "intent_phrases": [],
+    "require_intent": false,
+    "minus_words": [
+      "резюме",
+      "ищу работу",
+      "предлагаю услуги",
+      "без оплаты",
+      "бесплатный тестовый"
+    ],
+    "min_text_len": 20,
+    "max_messages_per_channel": 200,
+    "lookback_hours_on_first_run": 24
   }
 }
